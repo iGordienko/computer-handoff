@@ -16,13 +16,20 @@ export interface Fence {
 export type ApplyResult =
   | { ok: true }
   /** Definitely not applied. */
-  | { ok: false; reason: "stale_fence" | "unsupported" | "action_failed"; detail?: string };
+  | { ok: false; reason: "stale_fence" | "stale_observation" | "unsupported" | "action_failed"; detail?: string };
+
+/** A view of one session: the reference and what was shown under it, taken from one state of the application. */
+export interface Observation {
+  observation: string;
+  /** Environment-specific (a frame, an accessibility tree, a text). The SDK passes it through and never stores or logs it. */
+  content?: unknown;
+}
 
 export type RestoreResult = { ok: true; continuity: Continuity } | { ok: false; reason: "no_snapshot" | "incompatible_snapshot" };
 
 /**
  * Names one session of one tenant. Every adapter call carries both: an environment that keyed by `sessionId` alone would let two tenants who
- * chose the same id share one application, one profile directory and one fence (tenant isolation, CONCEPT C5.4; review defect 1).
+ * chose the same id share one application, one profile directory and one fence (tenant isolation).
  */
 export interface SessionRef {
   tenantId: string;
@@ -41,8 +48,18 @@ export interface EnvironmentAdapter {
   suspend(ref: SessionRef): Promise<{ snapshotRef: string } | null>;
   restore(session: { tenantId: string; sessionId: string; snapshotRef: string; epoch: number }): Promise<RestoreResult>;
   fence(ref: SessionRef, fence: Fence): Promise<void>;
-  /** May throw: a throw means the effect is unknown, and the host records it so. */
-  apply(ref: SessionRef, command: { action: InputAction; fence: Fence; seq: number }): Promise<ApplyResult>;
+  /**
+   * Required with the `observation` capability. `content` and the reference must describe the same state: a reference taken after the picture
+   * would vouch for a screen the sender never saw.
+   */
+  observe?(ref: SessionRef): Promise<Observation>;
+  /**
+   * May throw: a throw means the effect is unknown, and the host records it so.
+   * A command carrying `observation` is applied only while that view still holds, tested in the same step as the effect; otherwise
+   * `stale_observation`. A reference this environment never issued, or issued for another session, does not hold. What counts as a change (any
+   * repaint, a new window, a moved target) is the environment's to judge, and it must err towards refusing.
+   */
+  apply(ref: SessionRef, command: { action: InputAction; fence: Fence; seq: number; observation?: string }): Promise<ApplyResult>;
   /**
    * Optional (see `effectsEndWithExecutor`). The host calls it before it publishes a command as `unknown`: after a crash in `recover()`, and when
    * `apply` itself threw. From its return no command of this session of `generation`, with a `seq` at or below `upTo.seq`, takes effect any more,

@@ -13,6 +13,100 @@ import type { SessionStore } from "./store.ts";
 export function defineHostScenarios(label: string, factory: StoreFactory): void {
   describe(label, () => {
     beforeEach(() => useStore(factory));
+    describe("the view a command was computed from", () => {
+      const look = async (r: Awaited<ReturnType<typeof rig>>, client: string, generation: number) => {
+        const o = await r.host.observe({ ...R, clientId: client, generation });
+        if (!o.ok) throw new Error(`observe: ${o.reason}`);
+        return o;
+      };
+      const act = (r: Awaited<ReturnType<typeof rig>>, generation: number, seq: number, t: string, observation?: string, host = r.host) =>
+        host.submit({ ...R, clientId: "agent", generation, seq, action: text(t), ...(observation === undefined ? {} : { observation }) });
+
+      test("takeover, release, a new grant: a new command on the old view is refused; the current generation alone does not vouch for it", async () => {
+        const r = await rig();
+        const g1 = await r.join("agent", "agent");
+        const old = await look(r, "agent", g1);
+        const gh = await r.join("person", "human");
+        await r.host.releaseInput({ ...R, clientId: "person", generation: gh });
+        const g3 = await r.join("agent", "agent");
+        expect(await act(r, g3, 1, "x", old.observation)).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        expect(r.env.applied).toHaveLength(0);
+        // Refused before acceptance: the sequence is not spent.
+        expect((await act(r, g3, 1, "y", (await look(r, "agent", g3)).observation)).status).toBe("applied");
+      });
+
+      test("the screen changes under the same owner: the environment refuses the old view at the effect, and a retry stays refused", async () => {
+        const r = await rig();
+        const g = await r.join("agent", "agent");
+        const old = await look(r, "agent", g);
+        r.env.change(R, "[dialog]");
+        const refused = await act(r, g, 1, "x", old.observation);
+        expect(refused).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        expect(await act(r, g, 1, "x", old.observation)).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        expect(r.env.document(R)).toBe("[dialog]");
+        const fresh = await look(r, "agent", g);
+        expect(fresh.content).toBe("[dialog]");
+        expect((await act(r, g, 2, "x", fresh.observation)).status).toBe("applied");
+      });
+
+      test("a retry of an applied command answers from the receipt, across a host restart; another view under the same key is a conflict", async () => {
+        const r = await rig();
+        const g = await r.join("agent", "agent");
+        const seen = await look(r, "agent", g);
+        expect((await act(r, g, 1, "a", seen.observation)).status).toBe("applied");
+        const host = r.restart();
+        await r.attach("agent", host);
+        expect(await act(r, g, 1, "a", seen.observation, host)).toMatchObject({ status: "applied", replayed: true });
+        expect(await act(r, g, 1, "a", undefined, host)).toMatchObject({ status: "rejected", reason: "duplicate_conflict" });
+        expect(r.env.document(R)).toBe("a");
+      });
+
+      test("only the owner observes; a reference is not valid for another client or session, or after being altered", async () => {
+        const r = await rig();
+        const g = await r.join("agent", "agent");
+        await r.attach("watcher");
+        expect(await r.host.observe({ ...R, clientId: "watcher", generation: g })).toMatchObject({ ok: false, reason: "not_owner" });
+        const seen = await look(r, "agent", g);
+        expect(await act(r, g, 1, "a", `0${seen.observation}`)).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        expect(await act(r, g, 1, "a", "view-1")).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        const t = await r.host.transferInput({ ...R, clientId: "agent", generation: g, to: { kind: "agent", clientId: "watcher" } });
+        if (!t.ok) throw new Error(t.reason);
+        expect(await r.host.submit({ ...R, clientId: "watcher", generation: t.generation, seq: 1, action: text("a"), observation: seen.observation })).toMatchObject({ status: "rejected", reason: "stale_observation" });
+        expect(r.env.applied).toHaveLength(0);
+      });
+
+      test("a client whose right to see the screen is withdrawn gets no view", async () => {
+        const r = await rig();
+        const g = await r.join("agent", "agent");
+        await r.host.restrictClient(T, S, "agent", ["frames"]);
+        expect(await r.host.observe({ ...R, clientId: "agent", generation: g })).toMatchObject({ ok: false, reason: "not_permitted" });
+      });
+
+      test("an environment without the capability refuses a command that names a view instead of applying it unchecked", async () => {
+        const r = await rig({ capabilities: ["keyboard"] });
+        const g = await r.join("agent", "agent");
+        expect(await r.host.observe({ ...R, clientId: "agent", generation: g })).toMatchObject({ ok: false, reason: "unsupported" });
+        expect(await act(r, g, 1, "a", "anything")).toMatchObject({ status: "rejected", reason: "unsupported" });
+        expect(() => new ComputerHost({ store: r.store, adapter: r.env, requireObservation: true })).toThrow("requireObservation");
+      });
+
+      test("a host that requires a view refuses an agent's command without one; a person types as before", async () => {
+        const env = new ReferenceEnvironment();
+        const host = new ComputerHost({ store: makeStore(), adapter: env, requireObservation: true });
+        await host.create({ ...R, profileId: "p" });
+        const join = async (clientId: string, kind: "agent" | "human") => {
+          await host.attach({ ...R, clientId, versions: V1 });
+          const g = await host.acquireInput({ ...R, clientId, kind });
+          if (!g.ok) throw new Error(g.reason);
+          return g.generation;
+        };
+        const g = await join("agent", "agent");
+        expect(await host.submit({ ...R, clientId: "agent", generation: g, seq: 1, action: text("a") })).toMatchObject({ status: "rejected", reason: "observation_required" });
+        const gh = await join("person", "human");
+        expect((await host.submit({ ...R, clientId: "person", generation: gh, seq: 1, action: text("b") })).status).toBe("applied");
+      });
+    });
+
     describe("stale commands", () => {
       test("a person takes over: the agent's command of the old generation is refused and nothing reaches the application", async () => {
         const r = await rig();

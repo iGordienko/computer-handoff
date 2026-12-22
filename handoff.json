@@ -1,8 +1,14 @@
 [
-  {"client":"agent","generation":1,"seq":1,"text":"A","expect":"applied","document":"A"},
+  {"observe":"before","client":"agent","generation":1},
+  {"client":"agent","generation":1,"seq":1,"text":"A","on":"before","expect":"applied","document":"A"},
   {"takeover":"person","expectGeneration":2},
   {"client":"agent","generation":1,"seq":2,"text":"B","expect":"stale_generation","document":"A"},
-  {"client":"agent","generation":1,"seq":1,"text":"A","expect":"replayed","document":"A"},
-  {"client":"agent","generation":1,"seq":1,"text":"C","expect":"duplicate_conflict","document":"A"},
-  {"client":"person","generation":2,"seq":1,"text":"D","expect":"applied","document":"AD"}
+  {"client":"agent","generation":1,"seq":1,"text":"A","on":"before","expect":"replayed","document":"A"},
+  {"client":"agent","generation":1,"seq":1,"text":"C","on":"before","expect":"duplicate_conflict","document":"A"},
+  {"client":"person","generation":2,"seq":1,"text":"D","expect":"applied","document":"AD"},
+  {"release":"person","generation":2},
+  {"grant":"agent","expectGeneration":4},
+  {"client":"agent","generation":4,"seq":1,"text":"E","on":"before","expect":"stale_observation","document":"AD"},
+  {"observe":"after","client":"agent","generation":4},
+  {"client":"agent","generation":4,"seq":2,"text":"E","on":"after","expect":"applied","document":"ADE"}
 ]

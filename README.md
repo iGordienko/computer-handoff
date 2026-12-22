@@ -28,17 +28,23 @@ agent 2 stale_generation A      its late B is refused
 agent 1 replayed A              its retry gets the old receipt, nothing is typed
 agent 1 duplicate_conflict A    same command id with new text: refused
 person 1 applied AD             you type D
+Human released control          you hand control back
+Agent has control again 4
+agent 1 stale_observation AD    a NEW command from its old view of the screen: refused
+agent 2 applied ADE             it looks again, then types E
 ```
 
 (The explanations on the right are added here.)
 
-## Three ideas
+## Four ideas
 
 **1. Control has a number.** Every change of owner raises the *generation*. A command carries the generation it was issued under. Old number, no effect. A person can preempt an agent; an agent cannot displace an active person.
 
 **2. It is checked twice.** Once when the command is accepted, and again at the last moment before it takes effect. A command that was already queued when you took over is stopped there.
 
 **3. Every command leaves a receipt.** A retry returns the recorded result instead of acting again. If the outcome cannot be known, the answer is an honest `unknown`, and the command is not blindly repeated.
+
+**4. A command can name what the agent saw.** `host.observe` returns a reference to the current view. A command that carries it is refused once control has changed hands or the screen has changed, even though the agent's generation is current. It is the optional `observation` capability; `requireObservation` makes agents send the reference. See [the protocol](PROTOCOL.md#the-view-a-command-was-computed-from).
 
 ## Use it
 
@@ -68,7 +74,7 @@ const late = await host.submit({
 console.log(late); // rejected: stale_generation
 ```
 
-**Bring your own environment.** Implement [`EnvironmentAdapter`](src/adapter.ts) for a browser, a container, a VM or a desktop, then run `runConformance` against it: 20 scenarios covering late commands, duplicates, lost executors, restores and tenant isolation. The suite is itself tested against 8 deliberately broken adapters. Look at every skipped scenario, too.
+**Bring your own environment.** Implement [`EnvironmentAdapter`](src/adapter.ts) for a browser, a container, a VM or a desktop, then run `runConformance` against it: 25 scenarios covering late commands, stale views, duplicates, lost executors, restores and tenant isolation. The suite is itself tested against 10 deliberately broken adapters. Look at every skipped scenario, too.
 
 **Bring your own language.** The rules are in [PROTOCOL.md](PROTOCOL.md), and [handoff.json](handoff.json) is a portable test vector. A port in Python, Go or Rust can check itself against it.
 
@@ -78,12 +84,12 @@ This is a **draft**, published early to get the rules challenged.
 
 | Works today | Not here yet |
 | --- | --- |
-| Takeover, transfer, leases | Drivers for a real mouse and keyboard |
+| Takeover, transfer, leases, stale-view refusal | Drivers for a real mouse and keyboard |
 | Receipts, retries, `unknown` outcomes | Durable storage (the included store is in memory) |
 | Adapter conformance suite | Authentication and network transport |
 | [Browser probe](REMOTE.md) with three scripted clients | Screen video |
 
-Two things to know before building on it. A takeover cannot undo what already happened. And after a person hands control back, the agent must look at the screen again: the protocol does not yet tie a command to the screen the agent saw.
+Two things to know before building on it. A takeover cannot undo what already happened. And the stale-view rule protects only a command that names its view, on an environment that can test the view in the same step as the input; the reference environment does, a real driver has to earn it.
 
 Do not use it to protect a real desktop yet.
 

@@ -26,13 +26,18 @@ export interface ConformanceSubject {
    * restore or a reopen are skipped, not passed.
    */
   readDocument?(adapter: EnvironmentAdapter, ref: SessionRef): Promise<string> | string;
+  /**
+   * Changes what the application shows without any command (a dialog opens, a page loads). Optional: without it an adapter with `observation` has
+   * the scenario about a changed screen skipped, not passed.
+   */
+  changeSurface?(adapter: EnvironmentAdapter, ref: SessionRef): Promise<void> | void;
 }
 
 export interface Scenario {
   readonly id: string;
   readonly title: string;
   /** What the subject must supply for this scenario to run; absent = nothing. */
-  readonly needs?: "readDocument";
+  readonly needs?: "readDocument" | "changeSurface";
   run(subject: ConformanceSubject): Promise<void>;
 }
 
@@ -84,6 +89,7 @@ function spy(inner: EnvironmentAdapter): Spy {
     restore: (x) => inner.restore(x),
     fence: (id, f) => inner.fence(id, f),
     setFrameDemand: (id, w) => inner.setFrameDemand(id, w),
+    ...(inner.observe ? { observe: (id: SessionRef) => inner.observe!(id) } : {}),
     // Passed through: how an environment ends the commands of a lost executor is part of what the host relies on (recovery, an apply that threw).
     ...(inner.closeCommands ? { closeCommands: (id: SessionRef, upTo: { generation: number; seq: number }) => inner.closeCommands!(id, upTo) } : {}),
     get effectsEndWithExecutor() {
@@ -114,9 +120,23 @@ async function hosted(subject: ConformanceSubject, opts: { wrap?: (s: Spy) => vo
     must(g.ok, `acquire: ${g.ok ? "" : g.reason}`);
     return g.ok ? g.generation : 0;
   };
-  const send = (client: string, generation: number, seq: number, action: InputAction = KEYS) => host.submit({ tenantId: TENANT, sessionId: SID, clientId: client, generation, seq, action });
-  return { s, host, clock, join, send };
+  const send = (client: string, generation: number, seq: number, action: InputAction = KEYS, observation?: string) =>
+    host.submit({ tenantId: TENANT, sessionId: SID, clientId: client, generation, seq, action, ...(observation === undefined ? {} : { observation }) });
+  const look = async (client: string, generation: number) => {
+    const o = await host.observe({ tenantId: TENANT, sessionId: SID, clientId: client, generation });
+    must(o.ok, `observe: ${o.ok ? "" : o.reason}`);
+    return o.ok ? o.observation : "";
+  };
+  return { s, host, clock, join, send, look };
 }
+
+/** Observation scenarios hold vacuously for an environment that does not claim the capability (`observation-declared` checks the claim). */
+async function observing(subject: ConformanceSubject): Promise<boolean> {
+  return (await subject.create()).capabilities().has("observation");
+}
+const view = async (a: EnvironmentAdapter, ref: SessionRef = REF) => (await a.observe!(ref)).observation;
+const applySeen = (a: EnvironmentAdapter, observation: string, ref: SessionRef = REF) => a.apply(ref, { action: KEYS, fence: fence(1, 1), seq: 1, observation });
+const STALE = { ok: false, reason: "stale_observation" } as const;
 
 export const SCENARIOS: readonly Scenario[] = [
   {
@@ -270,6 +290,72 @@ export const SCENARIOS: readonly Scenario[] = [
       // A snapshot carries the fence it had when it was saved. The host tells the adapter the current one right after a restore.
       await a.fence(REF, fence(2, 7));
       mustBe(await apply(a, fence(2, 6)), { ok: false, reason: "stale_fence" }, "an old generation after restore and refence");
+    },
+  },
+  {
+    id: "observation-declared",
+    title: "an adapter declares `observation` exactly when it can issue one",
+    async run(subject) {
+      const a = await started(subject);
+      mustBe(typeof a.observe === "function", a.capabilities().has("observation"), "`observe` against the `observation` capability");
+    },
+  },
+  {
+    id: "observation-at-the-effect",
+    title: "a command on a current view applies; one naming a view never issued, or another session's, is refused by the adapter",
+    async run(subject) {
+      if (!(await observing(subject))) return;
+      const a = await started(subject);
+      const other: SessionRef = { tenantId: TENANT, sessionId: "conf-other" };
+      await a.start({ ...other, profileId: "conf-profile-2", epoch: 1 });
+      mustBe(await applySeen(a, "conf-never-issued"), STALE, "a reference the adapter never issued");
+      mustBe(await applySeen(a, await view(a, other)), STALE, "another session's view");
+      must((await applySeen(a, await view(a))).ok, "a command on the current view");
+    },
+  },
+  {
+    id: "observation-screen-change",
+    title: "after the screen changes with no change of owner, a command on the old view is refused",
+    needs: "changeSurface",
+    async run(subject) {
+      if (!(await observing(subject))) return;
+      const a = await started(subject);
+      const old = await view(a);
+      await subject.changeSurface!(a, REF);
+      mustBe(await applySeen(a, old), STALE, "a command computed from the screen before the change");
+      must((await applySeen(a, await view(a))).ok, "a command on a fresh view");
+    },
+  },
+  {
+    id: "host-observation-after-regrant",
+    title: "through the host: after takeover, release and a new grant, a NEW command on the old view never reaches the application",
+    async run(subject) {
+      if (!(await observing(subject))) return;
+      const h = await hosted(subject);
+      const g1 = await h.join("agent", "agent");
+      const old = await h.look("agent", g1);
+      const g2 = await h.join("person", "human");
+      must((await h.host.releaseInput({ tenantId: TENANT, sessionId: SID, clientId: "person", generation: g2 })).ok, "release");
+      const g3 = await h.join("agent", "agent");
+      const late = await h.send("agent", g3, 1, KEYS, old);
+      must(late.status === "rejected" && late.reason === "stale_observation", `a command on the view from before the takeover: ${JSON.stringify(late)}`);
+      mustBe(h.s.calls.length, 0, "commands that reached the application");
+      mustBe((await h.send("agent", g3, 2, KEYS, await h.look("agent", g3))).status, "applied", "after observing again");
+    },
+  },
+  {
+    id: "host-observation-receipt",
+    title: "through the host: a retry of an applied command is answered from the receipt after its view and its grant are gone",
+    async run(subject) {
+      if (!(await observing(subject))) return;
+      const h = await hosted(subject);
+      const g = await h.join("agent", "agent");
+      const seen = await h.look("agent", g);
+      mustBe((await h.send("agent", g, 1, KEYS, seen)).status, "applied", "first");
+      await h.join("person", "human");
+      const again = await h.send("agent", g, 1, KEYS, seen);
+      must(again.status === "applied" && again.replayed, `retry: ${JSON.stringify(again)}`);
+      mustBe(h.s.calls.length, 1, "effects");
     },
   },
   {

@@ -47,6 +47,8 @@ export const CAPABILITIES = [
   "resize",
   "structured-browser",
   "accessibility",
+  /** The environment issues references to what it showed and refuses, at the effect, a command computed from a view that no longer holds. */
+  "observation",
   "suspend",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
@@ -120,6 +122,8 @@ export type RejectReason =
   | "held_by_other"
   | "not_owner"
   | "stale_generation" // the owner changed after this command was made
+  | "stale_observation" // the view the command was computed from no longer holds: observe again and send a new command
+  | "observation_required" // this host takes an agent's command only with the view it was computed from: observe, then send it
   | "future_generation"
   | "invalid_command" // `generation` or `seq` is not a whole number the ledger and every environment can keep (a safe integer, `seq` at least 1)
   | "stale_sequence" // an older sequence number with no recorded outcome: not applied, send it again as a new command
@@ -144,6 +148,13 @@ export interface CommandEnvelope {
   generation: number;
   seq: number;
   action: InputAction;
+  /**
+   * The view this command was computed from, as `ComputerHost.observe` returned it. A generation says who may write; it cannot say that the writer
+   * looked again: a client granted input anew holds a current generation and may still act on a picture from before a person used the screen, and a
+   * screen can change with no change of owner at all. Present, it is checked at the host (ownership) and at the effect (the screen). It needs the
+   * `observation` capability; without it the command is refused as `unsupported`, never applied unchecked.
+   */
+  observation?: string;
 }
 
 export interface Receipt {

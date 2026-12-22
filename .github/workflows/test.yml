@@ -1,0 +1,17 @@
+# The library claims to run with no installation: CI proves it on a clean machine, with the tests and the demo trace.
+name: test
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: "1.4.x"
+      - run: bun test
+      - run: bun demo.ts

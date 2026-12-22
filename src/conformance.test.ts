@@ -11,6 +11,7 @@ const reference = (name = "reference", make: () => ReferenceEnvironment = () => 
   name,
   create: make,
   readDocument: (a, ref) => (a as ReferenceEnvironment).document(ref),
+  changeSurface: (a, ref) => (a as ReferenceEnvironment).change(ref, "!"),
 });
 
 const failed = async (subject: ConformanceSubject) => (await runConformance(subject)).filter((o) => o.status === "failed").map((o) => o.id);
@@ -29,8 +30,8 @@ describe("the suite accepts a correct adapter", () => {
   test("a scenario that needs something the subject did not give is skipped with its reason, not passed", async () => {
     const out = await runConformance({ name: "no-reader", create: () => new ReferenceEnvironment() });
     const skipped = out.filter((o) => o.status === "skipped");
-    expect(skipped.map((o) => o.id)).toEqual(["typed-state-survives-restore"]);
-    expect(skipped[0]!.detail).toContain("readDocument");
+    expect(skipped.map((o) => o.id)).toEqual(["observation-screen-change", "typed-state-survives-restore"]);
+    expect(skipped.map((o) => o.detail)).toEqual(["the subject supplies no changeSurface", "the subject supplies no readDocument"]);
     expect(out.filter((o) => o.status === "failed")).toEqual([]);
   });
 });
@@ -40,12 +41,15 @@ class Broken extends ReferenceEnvironment {
   restored = false;
   stopped = new Set<string>();
   constructor(
-    private readonly bug: "no-fence" | "ignores-fence-call" | "applies-after-stop" | "start-forgets-floor" | "no-refence-after-restore" | "lies-about-suspend" | "shares-tenants" | "lies-descriptor",
+    private readonly bug: "no-fence" | "ignores-fence-call" | "applies-after-stop" | "start-forgets-floor" | "no-refence-after-restore" | "lies-about-suspend" | "shares-tenants" | "lies-descriptor" | "ignores-observation" | "undeclared-observe",
   ) {
     super(bug === "lies-about-suspend" ? { canSuspend: false } : {});
   }
   override capabilities() {
-    return this.bug === "lies-about-suspend" ? new Set(CAPABILITIES) : super.capabilities();
+    if (this.bug === "lies-about-suspend") return new Set(CAPABILITIES);
+    const caps = new Set(super.capabilities());
+    if (this.bug === "undeclared-observe") caps.delete("observation");
+    return caps;
   }
   // `shares-tenants` forgets the tenant: every call is addressed as one tenant, as an adapter keyed by session id alone would.
   private who(ref: SessionRef): SessionRef {
@@ -55,8 +59,9 @@ class Broken extends ReferenceEnvironment {
     const d = super.descriptor();
     return this.bug === "lies-descriptor" ? { ...d, lifecycle: { ...d.lifecycle, snapshots: !d.lifecycle.snapshots } } : d;
   }
-  override async apply(id: SessionRef, c: { action: import("./contract.ts").InputAction; fence: Fence; seq: number }): Promise<ApplyResult> {
+  override async apply(id: SessionRef, c: { action: import("./contract.ts").InputAction; fence: Fence; seq: number; observation?: string }): Promise<ApplyResult> {
     id = this.who(id);
+    if (this.bug === "ignores-observation") return super.apply(id, { ...c, observation: undefined });
     if (this.bug === "no-fence") return super.apply(id, { ...c, fence: { epoch: 999, generation: 999 } });
     if (this.bug === "applies-after-stop" && this.stopped.has(id.sessionId)) return { ok: true };
     return super.apply(id, c);
@@ -98,10 +103,13 @@ describe("the suite rejects adapters that break the contract", () => {
     ["lies-about-suspend", ["capabilities"]],
     ["shares-tenants", ["tenants-independent"]],
     ["lies-descriptor", ["descriptor-honest"]],
+    // The host's seal still refuses the view from before a takeover; only the adapter's own check sees a screen that changed under the same owner.
+    ["ignores-observation", ["observation-at-the-effect", "observation-screen-change"]],
+    ["undeclared-observe", ["observation-declared"]],
   ];
   for (const [bug, expected] of cases) {
     test(`${bug}: fails ${expected.join(", ")}`, async () => {
-      const got = await failed({ name: bug, create: () => new Broken(bug), readDocument: (a, ref) => (a as ReferenceEnvironment).document(ref) });
+      const got = await failed({ name: bug, create: () => new Broken(bug), readDocument: (a, ref) => (a as ReferenceEnvironment).document(ref), changeSurface: (a, ref) => (a as ReferenceEnvironment).change(ref, "!") });
       for (const id of expected) expect(got).toContain(id);
       // And it is not a blanket failure: the guard that does not concern this bug still passes.
       expect(got).not.toContain("frame-demand");

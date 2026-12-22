@@ -8,7 +8,7 @@
 // saved one.
 import type { Capability, InputAction } from "./contract.ts";
 import { CAPABILITIES } from "./contract.ts";
-import type { ApplyResult, EnvironmentAdapter, Fence, RestoreResult, SessionRef } from "./adapter.ts";
+import type { ApplyResult, EnvironmentAdapter, Fence, Observation, RestoreResult, SessionRef } from "./adapter.ts";
 import type { EnvironmentDescriptor } from "./descriptor.ts";
 
 /** Keys every map by tenant AND id: the same ids in two tenants are two sessions, two profiles (review defect 1). */
@@ -22,6 +22,8 @@ interface Live {
   document: string;
   frameDemand: boolean;
   running: boolean;
+  /** Which state of the screen is showing. Taken from one counter and never reused, so a restored or restarted application cannot revive an old view. */
+  view: number;
 }
 
 export interface ReferenceOptions {
@@ -55,6 +57,8 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
   private live = new Map<string, Live>();
   private snaps = new Map<string, Live>();
   private n = 0;
+  /** Issued observations: the session and the view each one showed. */
+  private readonly seen = new Map<string, { session: string; view: number }>();
 
   constructor(private readonly opts: ReferenceOptions = {}) {}
 
@@ -75,7 +79,7 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
   async start(s: { tenantId: string; sessionId: string; profileId: string; epoch: number }): Promise<void> {
     const prev = this.live.get(key(s));
     // A start never lowers the floor: a new incarnation of the application is still behind the same fence.
-    this.live.set(key(s), { profileId: s.profileId, epoch: s.epoch, floor: prev?.floor ?? { epoch: 0, generation: 0 }, document: this.profiles.get(pkey(s.tenantId, s.profileId)) ?? "", frameDemand: false, running: true });
+    this.live.set(key(s), { profileId: s.profileId, epoch: s.epoch, floor: prev?.floor ?? { epoch: 0, generation: 0 }, document: this.profiles.get(pkey(s.tenantId, s.profileId)) ?? "", frameDemand: false, running: true, view: ++this.n });
   }
 
   async stop(ref: SessionRef): Promise<void> {
@@ -103,7 +107,7 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
     // a late restore after a confirmed handover put the old floor back and let an old command through).
     const prev = this.live.get(key(s));
     const floor = prev ? raise(prev.floor, snap.floor) : snap.floor;
-    this.live.set(key(s), { ...structuredClone(snap), floor, epoch: s.epoch, running: true, frameDemand: false });
+    this.live.set(key(s), { ...structuredClone(snap), floor, epoch: s.epoch, running: true, frameDemand: false, view: ++this.n });
     return { ok: true, continuity: "process" };
   }
 
@@ -119,7 +123,23 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
     this.closed.set(k, Math.max(this.closed.get(k) ?? 0, upTo.seq));
   }
 
-  async apply(ref: SessionRef, c: { action: InputAction; fence: Fence; seq: number }): Promise<ApplyResult> {
+  async observe(ref: SessionRef): Promise<Observation> {
+    const l = this.live.get(key(ref));
+    if (!l || !l.running) throw new Error("not running");
+    const observation = `view-${++this.n}`;
+    this.seen.set(observation, { session: key(ref), view: l.view });
+    return { observation, content: l.document };
+  }
+
+  /** The screen changes by itself (a dialog, a page load): no command, no change of owner. */
+  change(ref: SessionRef, text: string): void {
+    const l = this.live.get(key(ref));
+    if (!l) return;
+    l.document += text;
+    l.view = ++this.n;
+  }
+
+  async apply(ref: SessionRef, c: { action: InputAction; fence: Fence; seq: number; observation?: string }): Promise<ApplyResult> {
     await this.opts.beforeApply?.(ref, c.action, c.fence);
     // Checked after the wait and in the same step as the effect: nothing can run between this test and the write below, so a command closed while it
     // waited is refused and a command that has started is not interrupted.
@@ -127,9 +147,16 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
     const l = this.live.get(key(ref));
     if (!l || !l.running) return { ok: false, reason: "action_failed", detail: "not running" };
     if (c.fence.epoch < l.floor.epoch || (c.fence.epoch === l.floor.epoch && c.fence.generation < l.floor.generation)) return { ok: false, reason: "stale_fence" };
+    if (c.observation !== undefined) {
+      const basis = this.seen.get(c.observation);
+      if (basis?.session !== key(ref) || basis.view !== l.view) return { ok: false, reason: "stale_observation" };
+    }
     l.floor = raise(l.floor, c.fence);
     this.applied.push({ ...ref, action: c.action, fence: c.fence, seq: c.seq });
-    if (c.action.type === "text") l.document += c.action.text;
+    if (c.action.type === "text") {
+      l.document += c.action.text;
+      l.view = ++this.n;
+    }
     if (c.action.type === "structured" && c.action.method === "save") this.profiles.set(pkey(ref.tenantId, l.profileId), l.document);
     return { ok: true };
   }

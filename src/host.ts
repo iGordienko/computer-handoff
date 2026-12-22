@@ -40,6 +40,11 @@ export interface HostOptions {
    * deployment passes a stable key from its vault to keep replays answerable across restarts.
    */
   digestKey?: string;
+  /**
+   * Take an agent's command only with an `observation`. Without it the reference protects only a client that chooses to send it. A person's input
+   * is not affected: it follows a live view. Needs an environment with the `observation` capability. Default off.
+   */
+  requireObservation?: boolean;
 }
 
 export interface SessionView {
@@ -116,6 +121,7 @@ export class ComputerHost {
   private readonly versions: VersionRange;
   private readonly newId: () => string;
   private readonly digestKey: string;
+  private readonly requireObservation: boolean;
   private runtimes = new Map<string, Runtime>();
 
   constructor(o: HostOptions) {
@@ -127,6 +133,8 @@ export class ComputerHost {
     this.versions = o.versions ?? { min: { major: CONTRACT_VERSION.major, minor: 0 }, max: CONTRACT_VERSION };
     this.newId = o.newId ?? (() => crypto.randomUUID());
     this.digestKey = o.digestKey ?? crypto.randomUUID();
+    this.requireObservation = o.requireObservation ?? false;
+    if (this.requireObservation && !(o.adapter.capabilities().has("observation") && o.adapter.observe)) throw new Error("requireObservation: the environment issues no observations");
     // Required, not optional (round-10 review H4). Problem: a store written before `settleLedger` existed let a late answer overwrite a closed entry
     // without anything failing, so the defect came back silently. Premise: the conditional write is the only thing that makes «closed means closed»
     // true, so a store without it is refused at construction, with the reason, instead of being trusted.
@@ -381,6 +389,42 @@ export class ComputerHost {
     return { ok: true };
   }
 
+  // ---- observation -------------------------------------------------------------------------------------------------------------------------
+
+  /**
+   * What the application shows now, with a reference a later command names as its basis. Only the current owner of input gets one. The reference is
+   * sealed to this tenant, session, client, epoch and generation, so every change of ownership (takeover, release, transfer, lapse, revocation,
+   * restore) ends it here, whatever the environment remembers. That the screen itself still holds is the environment's check, at the effect.
+   */
+  async observe(req: { tenantId: string; sessionId: string; clientId: string; generation: number }): Promise<{ ok: true; observation: string; content?: unknown } | Failure> {
+    const notAttached = this.requireClient(req);
+    if (notAttached) return notAttached;
+    if (!this.adapter.capabilities().has("observation") || !this.adapter.observe) return { ok: false, reason: "unsupported", detail: "observation" };
+    const owned = () =>
+      this.mutate(req.tenantId, req.sessionId, (rec, now) => {
+        const lapsed = own.lapse(rec.input, now, this.leaseMs);
+        const cur = lapsed.input;
+        const bad: RejectReason | null = rec.state !== "running" ? "session_not_running"
+          : own.checkWriter(cur, req.clientId, req.generation)
+            ?? (own.isRestricted(cur, req.clientId, "observation") || own.isRestricted(cur, req.clientId, "frames") ? "not_permitted" : null);
+        return bad ? { ok: false, reason: bad, input: cur, changes: lapsed.changes } : lapsed;
+      });
+    const before = await owned();
+    if (!before.ok) return before;
+    let seen;
+    try {
+      seen = await this.adapter.observe({ tenantId: req.tenantId, sessionId: req.sessionId });
+    } catch {
+      return { ok: false, reason: "action_failed", detail: "observe failed" };
+    }
+    // Asked again: the content must not reach a client that lost the session while the environment was answering.
+    const after = await owned();
+    if (!after.ok) return after;
+    if (after.rec.epoch !== before.rec.epoch) return { ok: false, reason: "stale_generation" };
+    const seal = this.sealOf(req, before.rec.epoch, seen.observation);
+    return { ok: true, observation: `${seal}.${seen.observation}`, ...(seen.content === undefined ? {} : { content: seen.content }) };
+  }
+
   // ---- commands ----------------------------------------------------------------------------------------------------------------------------
 
   async submit(env: CommandEnvelope): Promise<CommandResult> {
@@ -390,21 +434,26 @@ export class ComputerHost {
     // Before the ledger (round-10 review B4): a number an environment cannot keep exactly (1.5, NaN, 2^60) must not become part of a command's
     // identity in any store, and nothing is written for it.
     if (!Number.isSafeInteger(env.seq) || env.seq < 1 || !Number.isSafeInteger(env.generation) || env.generation < 0) return rej("invalid_command", "generation and seq are whole numbers; seq starts at 1");
+    if (env.observation !== undefined && typeof env.observation !== "string") return rej("invalid_command", "observation is a string returned by observe");
     const summary = describeAction(env.action);
     const key = ledgerKey(env.clientId, env.generation, env.seq);
 
     const need = requiredCapability(env.action);
     if (!this.adapter.capabilities().has(need)) return this.rejectCommand(env, summary, "unsupported");
+    // A basis nobody can check is refused, never dropped.
+    if (env.observation !== undefined && !this.adapter.capabilities().has("observation")) return this.rejectCommand(env, summary, "unsupported");
     const recNow = await this.store.get(tenantId, sessionId);
     if (!recNow) return rej("unknown_session");
-    if (own.isRestricted(recNow.input, env.clientId, need)) return this.rejectCommand(env, summary, "not_permitted");
+    if (own.isRestricted(recNow.input, env.clientId, need) || (env.observation !== undefined && own.isRestricted(recNow.input, env.clientId, "observation"))) return this.rejectCommand(env, summary, "not_permitted");
 
     // The claim is the idempotency point: a retry, or the same command arriving twice at once, finds the first one here and gets its recorded
     // outcome. Done before the checks so the loser of a race is told `pending`, not `stale_sequence` (which would invite a duplicate).
-    const entry: LedgerEntry = { key, clientId: env.clientId, generation: env.generation, seq: env.seq, summary, digest: this.digestOf(env.action), state: "accepted", reason: null, eventSeq: null, at: this.now() };
+    const entry: LedgerEntry = { key, clientId: env.clientId, generation: env.generation, seq: env.seq, summary, digest: this.digestOf(env.observation === undefined ? env.action : { action: env.action, observation: env.observation }), state: "accepted", reason: null, eventSeq: null, at: this.now() };
     const prior = await this.store.claimLedger(tenantId, sessionId, entry);
     if (prior) return this.replayOf(prior, entry.digest);
 
+    // The environment's own reference, set only when the seal matches the record the command is accepted under.
+    let basis: string | undefined;
     const m = await this.mutate(tenantId, sessionId, (rec, now) => {
       // A grant whose lease ended is gone before this command is looked at: a silent owner must not write because nobody has asked since.
       const lapsed = own.lapse(rec.input, now, this.leaseMs);
@@ -416,6 +465,14 @@ export class ComputerHost {
       // Sequence numbers only rise within a generation. One at or below the mark with no ledger entry has an unknown past: refused, because
       // applying it could repeat an effect (the ledger window is bounded, the mark is not).
       if (env.seq <= cur.lastSeq) return refuse("stale_sequence");
+      if (env.observation === undefined) {
+        if (this.requireObservation && cur.owner?.kind === "agent") return refuse("observation_required");
+      } else {
+        const dot = env.observation.indexOf(".");
+        const raw = env.observation.slice(dot + 1);
+        if (dot < 0 || env.observation.slice(0, dot) !== this.sealOf(env, rec.epoch, raw)) return refuse("stale_observation");
+        basis = raw;
+      }
       return { ok: true, input: { ...cur, lastSeq: env.seq, leaseUntil: now + this.leaseMs }, changes: lapsed.changes };
     }, true);
     if (!m.ok) {
@@ -427,7 +484,7 @@ export class ComputerHost {
     let outcome: "applied" | "rejected" | "unknown";
     let reason: RejectReason | undefined;
     try {
-      const res = await this.adapter.apply({ tenantId, sessionId }, { action: env.action, fence, seq: env.seq });
+      const res = await this.adapter.apply({ tenantId, sessionId }, { action: env.action, fence, seq: env.seq, ...(basis === undefined ? {} : { observation: basis }) });
       if (res.ok) outcome = "applied";
       else {
         outcome = "rejected";
@@ -553,6 +610,10 @@ export class ComputerHost {
   /** Keyed digest of the full action (canonical JSON, sorted keys). */
   private digestOf(action: unknown): string {
     return createHmac("sha256", this.digestKey).update(canonical(action)).digest("hex");
+  }
+
+  private sealOf(r: { tenantId: string; sessionId: string; clientId: string; generation: number }, epoch: number, raw: string): string {
+    return this.digestOf(["observation", r.tenantId, r.sessionId, r.clientId, epoch, r.generation, raw]);
   }
 
   /** A start or restore leaves frame demand off in the environment; the clients still watching are the truth, so it is stated again (defect 7). */
