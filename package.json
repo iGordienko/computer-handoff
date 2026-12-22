@@ -8,5 +8,6 @@
     "test": "bun test",
     "demo": "bun demo.ts"
   },
-  "license": "Apache-2.0"
+  "license": "Apache-2.0",
+  "description": "Safe takeover between an AI agent and a human on one computer: no ghost input, no double input."
 }
