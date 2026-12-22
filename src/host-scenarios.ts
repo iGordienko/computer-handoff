@@ -1099,7 +1099,7 @@ export function defineHostScenarios(label: string, factory: StoreFactory): void 
       });
     });
 
-    describe("review defects of the first milestone", () => {
+    describe("isolation, claims and ordering", () => {
       const B = "tenant-b";
 
       test("the same session and profile ids in two tenants are two sessions in the environment: text, saves and fences never cross", async () => {

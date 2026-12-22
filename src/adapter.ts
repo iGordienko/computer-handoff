@@ -85,7 +85,7 @@ export interface EnvironmentAdapter {
   readonly effectsEndWithExecutor?: boolean;
   /**
    * Encode and send frames only while someone watches. `start` and `restore` leave the demand OFF: the host states it again after each of them,
-   * because a new incarnation knows nothing of the viewers (review defect 7).
+   * because a new incarnation knows nothing of the viewers.
    */
   setFrameDemand(ref: SessionRef, wanted: boolean): Promise<void>;
 }

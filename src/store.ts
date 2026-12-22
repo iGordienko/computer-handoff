@@ -72,7 +72,7 @@ export interface SessionStore {
   listLedger(tenantId: string, sessionId: string, state?: LedgerState): Promise<LedgerEntry[]>;
   /**
    * One running session per profile: a profile admits a single writer. `claimed` = taken now, `held` = it was already this session's,
-   * `in_use` = another session holds it. The caller releases only what it newly claimed (review defect 6).
+   * `in_use` = another session holds it. The caller releases only what it newly claimed.
    */
   claimProfile(tenantId: string, profileId: string, sessionId: string): Promise<ProfileClaim>;
   releaseProfile(tenantId: string, profileId: string, sessionId: string): Promise<void>;
@@ -149,7 +149,7 @@ export class MemorySessionStore implements SessionStore {
   }
 
   async claimLedger(tenantId: string, sessionId: string, entry: LedgerEntry): Promise<LedgerEntry | null> {
-    // One synchronous step: no `await` between the look and the write, so two concurrent claims of one key cannot both see it free (review defect 2).
+    // One synchronous step: no `await` between the look and the write, so two concurrent claims of one key cannot both see it free.
     const m = this.ledgers.get(k(tenantId, sessionId));
     const existing = m?.get(entry.key);
     if (existing) return structuredClone(existing);

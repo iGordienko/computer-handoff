@@ -11,7 +11,7 @@ import { CAPABILITIES } from "./contract.ts";
 import type { ApplyResult, EnvironmentAdapter, Fence, Observation, RestoreResult, SessionRef } from "./adapter.ts";
 import type { EnvironmentDescriptor } from "./descriptor.ts";
 
-/** Keys every map by tenant AND id: the same ids in two tenants are two sessions, two profiles (review defect 1). */
+/** Keys every map by tenant AND id: the same ids in two tenants are two sessions, two profiles. */
 const key = (r: SessionRef): string => `${r.tenantId}\u0000${r.sessionId}`;
 const pkey = (tenantId: string, profileId: string): string => `${tenantId}\u0000${profileId}`;
 
