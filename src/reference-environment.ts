@@ -63,7 +63,7 @@ export class ReferenceEnvironment implements EnvironmentAdapter {
   constructor(private readonly opts: ReferenceOptions = {}) {}
 
   capabilities(): ReadonlySet<Capability> {
-    return new Set(this.opts.capabilities ?? CAPABILITIES.filter((c) => (c !== "suspend" || this.opts.canSuspend !== false)));
+    return new Set(this.opts.capabilities ?? CAPABILITIES.filter((c) => c !== "attended-device" && (c !== "suspend" || this.opts.canSuspend !== false)));
   }
 
   descriptor(): EnvironmentDescriptor {

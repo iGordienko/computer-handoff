@@ -78,6 +78,20 @@ console.log(late); // rejected: stale_generation
 
 **Bring your own language.** The rules are in [PROTOCOL.md](PROTOCOL.md), and [handoff.json](handoff.json) is a portable test vector. A port in Python, Go or Rust can check itself against it.
 
+## What happens if you switch apps?
+
+You give an agent control of an editor and then switch to a viewer. Even if
+both apps have permission, the editor's input lease stays with the editor.
+The viewer can supply a fresh observation without inheriting that lease.
+
+Try `bun test src/attended.test.ts` for the two-app case and a working
+example of a local text field with a stop control. The optional
+[attended extension](PROTOCOL.md#attended-device-input-draft-11) exposes
+`attachDevice` and `localControls` for a cooperating view. It also provides
+desktop launcher discovery and callbacks for paired mobile inventories.
+Your integration supplies trusted permissions, focus changes and local
+takeover events. No global input driver is installed.
+
 ## Where it stands
 
 This is a **draft**, published early to get the rules challenged.

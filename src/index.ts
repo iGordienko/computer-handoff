@@ -9,3 +9,6 @@ export * from "./descriptor.ts";
 export * from "./host.ts";
 export * from "./reference-environment.ts";
 export * from "./conformance.ts";
+export * from "./attended.ts";
+export * from "./inventory.ts";
+export * from "./local-controls.ts";

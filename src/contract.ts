@@ -49,6 +49,7 @@ export const CAPABILITIES = [
   "accessibility",
   /** The environment issues references to what it showed and refuses, at the effect, a command computed from a view that no longer holds. */
   "observation",
+  "attended-device",
   "suspend",
 ] as const;
 export type Capability = (typeof CAPABILITIES)[number];
@@ -59,6 +60,7 @@ export type PointerAction =
 
 /** An input the owner of a session may send. Text and key codes can carry a secret: they never reach a journal or an event verbatim. */
 export type InputAction =
+  | { type: "device"; observation: string; authorization: string; operation: import("./attended.ts").DeviceOperation }
   | PointerAction
   | { type: "key"; kind: "down" | "up"; code: string }
   | { type: "text"; text: string }
@@ -68,6 +70,7 @@ export type InputAction =
 
 export function requiredCapability(a: InputAction): Capability {
   switch (a.type) {
+    case "device": return "attended-device";
     case "pointer":
       return "pointer";
     case "key":
@@ -86,6 +89,7 @@ export function requiredCapability(a: InputAction): Capability {
 /** A value that may be written to a log or an event: the kind of input and its size, never the typed content or the key. */
 export function describeAction(a: InputAction): string {
   switch (a.type) {
+    case "device": return "device input";
     case "pointer":
       return `pointer ${a.kind}`;
     case "key":

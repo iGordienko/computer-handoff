@@ -35,3 +35,33 @@ A timestamp or a maximum age was rejected: a screen can change within any window
 Start with an empty document and an agent holding generation 1. In handoff.json, takeover acquires human input, release gives it up, grant gives the agent input again, and observe keeps a reference under a name. Other rows append text on successful execution only; `on` names the reference the command was computed from. Compare each result and document exactly. Replayed denotes an applied receipt with its replay flag set. This trace assumes retained receipts and unchanged permissions.
 
 This draft defines behavior only. Authentication, encoding, transport and video negotiation belong to separate bindings. Require independent implementations and fault tests before claiming interoperability.
+
+## Attended device input (draft 1.1)
+
+A trusted local integration may opt in with `attachDevice` and an explicit
+version range containing 1.1. The default host stays at 1.0. Keep the handle,
+store, raw driver and authorization callbacks inside the trusted process.
+Bind the device, tenant, profile, client, session, purpose and destination
+from authenticated state. Allocate a distinct session for each task.
+
+1. Ask for inventory, observation and control independently. Inventory coverage
+   may be partial or unknown. A launcher entry conveys no permission.
+2. Share a single input seat across clients of the same view. On acquisition,
+   install a visible stop control. Interrupt immediately on local takeover,
+   revocation, lock or disconnect. Always stop in a finally block.
+3. Observe only a permitted foreground surface. Advance the revision on every
+   change, including focus changes and a switch away and back. Return null
+   when a protected or mixed surface cannot be isolated. Exclude secure fields.
+4. Bind input to the acquired app, observation, sequence and exact authorization.
+   A fresh observation of another permitted app cannot transfer the lease.
+   Verify the resolved effect and any additional destination locally. Consume
+   approval atomically. Reject ambiguous effects. Recheck the target at
+   dispatch and apply synchronously. A queued remote driver needs its own
+   final ownership check and proof that pending effects can no longer run.
+5. A dispatched operation consumes the observation. Look again before the next
+   action. For a lost reply check the receipt. Reconcile an unknown outcome
+   using a fresh observation and independent evidence of the effect.
+
+See [the adapter tests](src/attended.test.ts) for takeover, app changes,
+revocation, lease expiry and recovery. The in-memory store loses receipts
+on restart. Production integrations need durable storage and a trusted driver.
